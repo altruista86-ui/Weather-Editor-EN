@@ -161,6 +161,7 @@ void weather_station_release_receiver_info_view(WeatherStationApp* app);
 void weather_station_release_inactive_gui_views(
     WeatherStationApp* app,
     WeatherStationView active_view);
+bool weather_station_ensure_tx_radio(WeatherStationApp* app);
 bool weather_station_ensure_radio_core(WeatherStationApp* app);
 void weather_station_release_rx_core(WeatherStationApp* app);
 

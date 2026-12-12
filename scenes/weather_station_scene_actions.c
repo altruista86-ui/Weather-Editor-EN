@@ -243,6 +243,11 @@ bool weather_editor_send_state(
     WeatherStationApp* app,
     const WeatherEditorState* state,
     const SubGhzRadioPreset* preset) {
+    /* The radio may not be set up yet (e.g. a saved file opened right after
+       launch, without starting the receiver), so bring it up on demand. */
+    if(app && app->txrx && (!app->txrx->radio_device || !app->setting)) {
+        weather_station_ensure_tx_radio(app);
+    }
     if(!app || !app->txrx || !state || !state->protocol_name ||
        !app->txrx->radio_device || !app->setting || !preset || !preset->name) {
         if(app && app->editor_status) furi_string_set(app->editor_status, "No radio or TX preset");
