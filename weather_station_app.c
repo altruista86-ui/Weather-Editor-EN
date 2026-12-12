@@ -210,15 +210,11 @@ void weather_station_release_inactive_gui_views(
     app->gui_cleanup_delay_ticks = 10U;
 }
 
-bool weather_station_ensure_radio_core(WeatherStationApp* app) {
+/* Sub-GHz settings + radio device only, without the RX decoders. This is all
+   TX needs, so a profile opened from "Saved files" can be sent even when the
+   receiver was never started in this session. */
+bool weather_station_ensure_tx_radio(WeatherStationApp* app) {
     if(!app || !app->txrx) return false;
-
-    /* Powrot do odbiornika zawsze oddaje duzy bufor edytora. Inaczej
-       25 dekoderow RX i bufor 1536 impulsow moglyby nie zmiescic sie razem. */
-    if(app->editor_tx_raw) {
-        weather_editor_raw_free(app->editor_tx_raw);
-        app->editor_tx_raw = NULL;
-    }
 
     if(!app->setting) {
         app->setting = subghz_setting_alloc();
@@ -227,23 +223,6 @@ bool weather_station_ensure_radio_core(WeatherStationApp* app) {
         if(app->txrx->preset && app->txrx->preset->frequency == 0U) {
             app->txrx->preset->frequency = subghz_setting_get_default_frequency(app->setting);
         }
-    }
-
-    if(!app->txrx->history) app->txrx->history = ws_history_alloc();
-    if(!app->txrx->worker) app->txrx->worker = subghz_worker_alloc();
-    if(!app->txrx->environment) {
-        app->txrx->environment = subghz_environment_alloc();
-        if(app->txrx->environment) {
-            subghz_environment_set_protocol_registry(
-                app->txrx->environment, (void*)&weather_station_protocol_registry);
-        }
-    }
-    if(!app->txrx->receiver && app->txrx->environment) {
-        app->txrx->receiver = subghz_receiver_alloc_init(app->txrx->environment);
-    }
-    if(!app->txrx->history || !app->txrx->worker || !app->txrx->environment ||
-       !app->txrx->receiver) {
-        return false;
     }
 
     if(!app->subghz_devices_initialized) {
@@ -262,6 +241,38 @@ bool weather_station_ensure_radio_core(WeatherStationApp* app) {
             subghz_devices_reset(app->txrx->radio_device);
             subghz_devices_idle(app->txrx->radio_device);
         }
+    }
+
+    return app->txrx->radio_device != NULL;
+}
+
+bool weather_station_ensure_radio_core(WeatherStationApp* app) {
+    if(!app || !app->txrx) return false;
+
+    /* Powrot do odbiornika zawsze oddaje duzy bufor edytora. Inaczej
+       25 dekoderow RX i bufor 1536 impulsow moglyby nie zmiescic sie razem. */
+    if(app->editor_tx_raw) {
+        weather_editor_raw_free(app->editor_tx_raw);
+        app->editor_tx_raw = NULL;
+    }
+
+    if(!weather_station_ensure_tx_radio(app)) return false;
+
+    if(!app->txrx->history) app->txrx->history = ws_history_alloc();
+    if(!app->txrx->worker) app->txrx->worker = subghz_worker_alloc();
+    if(!app->txrx->environment) {
+        app->txrx->environment = subghz_environment_alloc();
+        if(app->txrx->environment) {
+            subghz_environment_set_protocol_registry(
+                app->txrx->environment, (void*)&weather_station_protocol_registry);
+        }
+    }
+    if(!app->txrx->receiver && app->txrx->environment) {
+        app->txrx->receiver = subghz_receiver_alloc_init(app->txrx->environment);
+    }
+    if(!app->txrx->history || !app->txrx->worker || !app->txrx->environment ||
+       !app->txrx->receiver) {
+        return false;
     }
 
     subghz_receiver_set_filter(app->txrx->receiver, SubGhzProtocolFlag_Decodable);

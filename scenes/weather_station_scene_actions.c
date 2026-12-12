@@ -157,25 +157,20 @@ static void weather_editor_show_result(
     scene_manager_next_scene(app->scene_manager, WeatherStationSceneActionResult);
 }
 
-static void weather_editor_make_profile_filename(
-    const WeatherEditorState* state,
-    bool edited,
-    FuriString* path) {
-    if(!state || !path) return;
-    const char* folder =
-        edited ? WEATHER_EDITOR_EDITED_PROFILE_FOLDER : WEATHER_EDITOR_RX_PROFILE_FOLDER;
+const char* weather_editor_save_folder(bool edited) {
+    return edited ? WEATHER_EDITOR_EDITED_PROFILE_FOLDER : WEATHER_EDITOR_RX_PROFILE_FOLDER;
+}
+
+/* Pre-fill the save-name prompt with a timestamp name that does not exist yet. */
+static void weather_editor_make_default_save_name(WeatherStationApp* app, bool edited) {
+    char* name = app->editor_save_name_buffer;
+    const size_t size = sizeof(app->editor_save_name_buffer);
     DateTime dt;
     furi_hal_rtc_get_datetime(&dt);
-    Storage* storage = furi_record_open(RECORD_STORAGE);
-    if(!storage) {
-        furi_string_reset(path);
-        return;
-    }
-
-    furi_string_printf(
-        path,
-        "%s/%04u-%02u-%02u_%02u-%02u-%02u.ws",
-        folder,
+    snprintf(
+        name,
+        size,
+        "%04u-%02u-%02u_%02u-%02u-%02u",
         (unsigned)dt.year,
         (unsigned)dt.month,
         (unsigned)dt.day,
@@ -183,21 +178,23 @@ static void weather_editor_make_profile_filename(
         (unsigned)dt.minute,
         (unsigned)dt.second);
 
-    for(uint16_t suffix = 2U; storage_file_exists(storage, furi_string_get_cstr(path)); suffix++) {
-        furi_string_printf(
-            path,
-            "%s/%04u-%02u-%02u_%02u-%02u-%02u_%u.ws",
-            folder,
-            (unsigned)dt.year,
-            (unsigned)dt.month,
-            (unsigned)dt.day,
-            (unsigned)dt.hour,
-            (unsigned)dt.minute,
-            (unsigned)dt.second,
-            suffix);
-        if(suffix == UINT16_MAX) break;
+    /* RX is paused here, so its scratch string can hold the path. */
+    FuriString* path = app->rx_menu_text;
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    if(!storage) return;
+    if(path) {
+        const char* folder = weather_editor_save_folder(edited);
+        furi_string_printf(path, "%s/%s.ws", folder, name);
+        if(storage_file_exists(storage, furi_string_get_cstr(path))) {
+            char base[24]; /* "YYYY-MM-DD_HH-MM-SS" */
+            strlcpy(base, name, sizeof(base));
+            for(uint16_t suffix = 2U; suffix < 1000U; suffix++) {
+                snprintf(name, size, "%s_%u", base, suffix);
+                furi_string_printf(path, "%s/%s.ws", folder, name);
+                if(!storage_file_exists(storage, furi_string_get_cstr(path))) break;
+            }
+        }
     }
-
     furi_record_close(RECORD_STORAGE);
 }
 
@@ -246,6 +243,11 @@ bool weather_editor_send_state(
     WeatherStationApp* app,
     const WeatherEditorState* state,
     const SubGhzRadioPreset* preset) {
+    /* The radio may not be set up yet (e.g. a saved file opened right after
+       launch, without starting the receiver), so bring it up on demand. */
+    if(app && app->txrx && (!app->txrx->radio_device || !app->setting)) {
+        weather_station_ensure_tx_radio(app);
+    }
     if(!app || !app->txrx || !state || !state->protocol_name ||
        !app->txrx->radio_device || !app->setting || !preset || !preset->name) {
         if(app && app->editor_status) furi_string_set(app->editor_status, "No radio or TX preset");
@@ -420,13 +422,47 @@ static void weather_editor_auto_tx_changed(VariableItem* item) {
     weather_editor_set_toggle_text(item, app->editor_auto_tx_enabled);
 }
 
+bool weather_editor_save_named_profile(WeatherStationApp* app) {
+    if(!app || !app->editor || !app->rx_menu_text || !app->editor_status ||
+       !app->editor_result_title || !app->editor_result_text)
+        return false;
+    const bool edited = app->editor_save_edited;
+    const WeatherEditorState* state = edited ? app->editor : app->editor_rx_snapshot;
+    const SubGhzRadioPreset* received_preset = weather_editor_get_active_preset(app);
+    SubGhzRadioPreset edited_preset = {0};
+    const SubGhzRadioPreset* preset = received_preset;
+    if(edited && received_preset) {
+        edited_preset = *received_preset;
+        edited_preset.frequency = app->editor_frequency_hz;
+        preset = &edited_preset;
+    }
+
+    /* RX is paused in this flow, so its scratch string can hold the path. */
+    FuriString* path = app->rx_menu_text;
+    furi_string_printf(
+        path,
+        "%s/%s.ws",
+        weather_editor_save_folder(edited),
+        app->editor_save_name_buffer);
+
+    bool ok = false;
+    if(!state || !preset) {
+        furi_string_set(app->editor_status, "Receive the station again");
+    } else {
+        ok = weather_editor_save_key_sub(
+            furi_string_get_cstr(path), preset, state, edited, app->editor_status);
+    }
+    furi_string_set(
+        app->editor_result_title, ok ? (edited ? "Edit saved" : "RX saved") : "Save error");
+    furi_string_set(
+        app->editor_result_text,
+        ok ? furi_string_get_cstr(path) : furi_string_get_cstr(app->editor_status));
+    return ok;
+}
+
 static void weather_editor_execute_action(WeatherStationApp* app, uint32_t index) {
     if(!app || !app->editor || !app->txrx || !app->rx_menu_text ||
        !app->editor_status || !app->scene_manager) return;
-    /* RX is paused in this scene, so its persistent scratch string can safely
-       serve as the profile path without another heap allocation. */
-    FuriString* path = app->rx_menu_text;
-    furi_string_reset(path);
     const SubGhzRadioPreset* received_preset = weather_editor_get_active_preset(app);
     SubGhzRadioPreset edited_preset = {0};
     const SubGhzRadioPreset* preset = received_preset;
@@ -441,13 +477,12 @@ static void weather_editor_execute_action(WeatherStationApp* app, uint32_t index
     case WeatherEditorActionSaveReceived: {
         const WeatherEditorState* received = app->editor_rx_snapshot;
         if(received && received_preset && furi_string_size(received->protocol_name) > 0U) {
-            weather_editor_make_profile_filename(received, false, path);
-            ok = furi_string_size(path) > 0 && weather_editor_save_key_sub(
-                furi_string_get_cstr(path), received_preset, received, false, app->editor_status);
-            weather_editor_show_result(
-                app,
-                ok ? "RX saved" : "Save error",
-                ok ? furi_string_get_cstr(path) : furi_string_get_cstr(app->editor_status));
+            /* Ask for the file name first; the save itself runs when the
+               name prompt is confirmed (weather_editor_save_named_profile). */
+            app->editor_save_edited = false;
+            weather_editor_make_default_save_name(app, false);
+            app->editor_input_target = WeatherEditorInputSaveName;
+            scene_manager_next_scene(app->scene_manager, WeatherStationSceneNumberInput);
         } else {
             weather_editor_show_result(app, "No data", "Receive the station again");
         }
@@ -530,13 +565,10 @@ static void weather_editor_execute_action(WeatherStationApp* app, uint32_t index
             weather_editor_show_result(app, "Encoding error", furi_string_get_cstr(app->editor_status));
             break;
         }
-        weather_editor_make_profile_filename(app->editor, true, path);
-        ok = furi_string_size(path) > 0 && weather_editor_save_key_sub(
-            furi_string_get_cstr(path), preset, app->editor, true, app->editor_status);
-        weather_editor_show_result(
-            app,
-            ok ? "Edit saved" : "Save error",
-            ok ? furi_string_get_cstr(path) : furi_string_get_cstr(app->editor_status));
+        app->editor_save_edited = true;
+        weather_editor_make_default_save_name(app, true);
+        app->editor_input_target = WeatherEditorInputSaveName;
+        scene_manager_next_scene(app->scene_manager, WeatherStationSceneNumberInput);
         break;
 
     case WeatherEditorActionDeleteLoadedProfile: {
