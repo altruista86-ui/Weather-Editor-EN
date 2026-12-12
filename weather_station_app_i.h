@@ -38,7 +38,11 @@ typedef enum {
     WeatherEditorInputSensorId,
     WeatherEditorInputTxInterval,
     WeatherEditorInputEditorFrequencyKHz,
+    WeatherEditorInputSaveName,
 } WeatherEditorInputTarget;
+
+/* File name typed by the user when saving a .ws file (without folder/extension). */
+#define WEATHER_EDITOR_SAVE_NAME_SIZE 33U
 
 typedef enum {
     WeatherEditorTemperatureUnitCelsius = 0,
@@ -75,6 +79,8 @@ struct WeatherStationApp {
     NumberInput* number_input;
     TextInput* text_input;
     char editor_text_input_buffer[12];
+    char editor_save_name_buffer[WEATHER_EDITOR_SAVE_NAME_SIZE];
+    bool editor_save_edited; /* false = Save RX, true = Save edit */
     WSReceiver* ws_receiver;
     WSReceiverInfo* ws_receiver_info;
     WeatherStationView gui_cleanup_active_view;
@@ -182,6 +188,11 @@ void ws_idle(WeatherStationApp* app);
 void ws_rx_end(WeatherStationApp* app);
 void ws_sleep(WeatherStationApp* app);
 void ws_hopper_update(WeatherStationApp* app);
+
+/* Save the pending RX/edited profile under app->editor_save_name_buffer.
+   Fills editor_result_title/editor_result_text; returns true on success. */
+bool weather_editor_save_named_profile(WeatherStationApp* app);
+const char* weather_editor_save_folder(bool edited);
 
 /* Shared TX helper used by the editor and protocol test. */
 bool weather_editor_send_state(

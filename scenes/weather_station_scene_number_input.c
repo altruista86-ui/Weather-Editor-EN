@@ -1,6 +1,9 @@
 #include "../weather_station_app_i.h"
 #include "../weather_editor_test.h"
+#include <storage/storage.h>
 #include <string.h>
+
+#define WEATHER_EDITOR_CUSTOM_EVENT_SAVE_NAME_DONE (0x57455356UL)
 
 
 static int8_t weather_editor_hex_value(char c) {
@@ -73,6 +76,72 @@ static void weather_editor_open_sensor_id_text_input(WeatherStationApp* app) {
     weather_station_release_inactive_gui_views(app, WeatherStationViewTextInput);
 }
 
+static void weather_editor_strip_ws_extension(char* name) {
+    const size_t len = strlen(name);
+    if(len > 3U && strcasecmp(name + len - 3U, ".ws") == 0) name[len - 3U] = '\0';
+}
+
+static bool weather_editor_save_name_validator(const char* text, FuriString* error, void* context) {
+    WeatherStationApp* app = context;
+    if(!app || !text) return false;
+
+    char name[WEATHER_EDITOR_SAVE_NAME_SIZE];
+    strlcpy(name, text, sizeof(name));
+    weather_editor_strip_ws_extension(name);
+
+    bool has_visible = false;
+    for(const char* c = name; *c; c++) {
+        if(strchr("/\\:*?\"<>|", *c) || (unsigned char)*c < 0x20U) {
+            furi_string_set(error, "Invalid character\nin file name");
+            return false;
+        }
+        if(*c != ' ' && *c != '.') has_visible = true;
+    }
+    if(!has_visible) {
+        furi_string_set(error, "Enter a file name");
+        return false;
+    }
+
+    FuriString* path = furi_string_alloc_printf(
+        "%s/%s.ws", weather_editor_save_folder(app->editor_save_edited), name);
+    Storage* storage = furi_record_open(RECORD_STORAGE);
+    const bool exists = storage && storage_file_exists(storage, furi_string_get_cstr(path));
+    furi_record_close(RECORD_STORAGE);
+    furi_string_free(path);
+    if(exists) {
+        furi_string_set(error, "File already exists!\nChoose another name");
+        return false;
+    }
+    return true;
+}
+
+static void weather_editor_save_name_done(void* context) {
+    WeatherStationApp* app = context;
+    if(!app || !app->view_dispatcher) return;
+    /* Run the save from the scene event handler, not from the TextInput
+       callback, so the view model is not locked during storage I/O. */
+    view_dispatcher_send_custom_event(
+        app->view_dispatcher, WEATHER_EDITOR_CUSTOM_EVENT_SAVE_NAME_DONE);
+}
+
+static void weather_editor_open_save_name_text_input(WeatherStationApp* app) {
+    if(!app || !weather_station_ensure_text_input(app)) return;
+    text_input_reset(app->text_input);
+    text_input_set_header_text(
+        app->text_input, app->editor_save_edited ? "Name the edited file" : "Name the RX file");
+    text_input_set_minimum_length(app->text_input, 1U);
+    text_input_set_validator(app->text_input, weather_editor_save_name_validator, app);
+    text_input_set_result_callback(
+        app->text_input,
+        weather_editor_save_name_done,
+        app,
+        app->editor_save_name_buffer,
+        sizeof(app->editor_save_name_buffer),
+        true);
+    view_dispatcher_switch_to_view(app->view_dispatcher, WeatherStationViewTextInput);
+    weather_station_release_inactive_gui_views(app, WeatherStationViewTextInput);
+}
+
 static int32_t weather_editor_display_temperature_tenths(const WeatherStationApp* app) {
     if(!app || !app->editor) return 0;
     int32_t value = app->editor->temperature_tenths;
@@ -131,6 +200,8 @@ static void weather_editor_number_input_done(void* context, int32_t number) {
         if(number > 999999) number = 999999;
         app->editor_frequency_hz = (uint32_t)number * 1000UL;
         break;
+    case WeatherEditorInputSaveName:
+        break;
     }
     if(app->scene_manager) scene_manager_previous_scene(app->scene_manager);
 }
@@ -141,6 +212,10 @@ void weather_station_scene_number_input_on_enter(void* context) {
     if(app->editor_input_target == WeatherEditorInputSensorId) {
         if(!app->editor || !app->editor_simulation_mode) return;
         weather_editor_open_sensor_id_text_input(app);
+        return;
+    }
+    if(app->editor_input_target == WeatherEditorInputSaveName) {
+        weather_editor_open_save_name_text_input(app);
         return;
     }
     if(!weather_station_ensure_number_input(app)) return;
@@ -201,6 +276,8 @@ void weather_station_scene_number_input_on_enter(void* context) {
         min = 1;
         max = 999999;
         break;
+    case WeatherEditorInputSaveName:
+        return;
     }
 
     number_input_set_header_text(app->number_input, header);
@@ -216,8 +293,17 @@ void weather_station_scene_number_input_on_enter(void* context) {
 }
 
 bool weather_station_scene_number_input_on_event(void* context, SceneManagerEvent event) {
-    UNUSED(context);
-    UNUSED(event);
+    WeatherStationApp* app = context;
+    if(!app || !app->scene_manager) return false;
+    if(event.type == SceneManagerEventTypeCustom &&
+       event.event == WEATHER_EDITOR_CUSTOM_EVENT_SAVE_NAME_DONE) {
+        weather_editor_strip_ws_extension(app->editor_save_name_buffer);
+        weather_editor_save_named_profile(app);
+        /* Replace the name prompt with the result; Back then returns to the editor. */
+        scene_manager_search_and_switch_to_another_scene(
+            app->scene_manager, WeatherStationSceneActionResult);
+        return true;
+    }
     return false;
 }
 
